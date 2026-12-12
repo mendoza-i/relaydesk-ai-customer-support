@@ -1,106 +1,435 @@
 {
-  "name": "RelayDesk | AI Support Automation",
+  "name": "RelayDesk v2 | AI Support Automation",
   "nodes": [
     {
-      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a1",
-      "name": "Run examples",
+      "name": "Run demo",
+      "id": "da9cbb41-efaf-4899-bda1-000000000001",
       "type": "n8n-nodes-base.manualTrigger",
       "typeVersion": 1,
       "position": [
         0,
-        0
+        -160
       ],
       "parameters": {}
     },
     {
-      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a2",
-      "name": "Four sample conversations",
+      "name": "Eight sample events",
+      "id": "da9cbb41-efaf-4899-bda1-000000000002",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        240,
-        0
+        220,
+        -160
       ],
       "parameters": {
-        "jsCode": "return [\n  [\n    {\n      \"action\": \"start\",\n      \"message\": \"I forgot my GitHub password\"\n    },\n    {\n      \"action\": \"confirm\"\n    }\n  ],\n  [\n    {\n      \"action\": \"start\",\n      \"message\": \"Forgot password\"\n    },\n    {\n      \"action\": \"failed\"\n    },\n    {\n      \"action\": \"details\",\n      \"message\": \"No email in my inbox on Chrome\"\n    },\n    {\n      \"action\": \"failed\"\n    }\n  ],\n  [\n    {\n      \"action\": \"start\",\n      \"message\": \"I need a refund\"\n    }\n  ],\n  [\n    {\n      \"action\": \"start\",\n      \"message\": \"Service outage for everyone\"\n    }\n  ]\n].map(events => ({json:{events}}))"
+        "jsCode": "// Each item is independent. Fixtures represent different stages of a conversation.\nconst waiting={status:'waiting',category:'password',priority:'normal',source:'rules',attempts:['reset'],history:[{action:'start',text:'Forgot password',reply:'Reset sent'}]}\nconst details={...waiting,status:'details',history:[...waiting.history,{action:'failed',text:'',reply:'What happened?'}]}\nconst review={status:'review',category:'unknown',priority:'normal',source:'rules',attempts:[],history:[{action:'human',text:'Please help',reply:'Queued'}]}\nreturn [\n  {action:'start',message:'I forgot my password'},\n  {ticket:waiting,action:'failed'},\n  {ticket:details,action:'details',message:'No email arrived'},\n  {ticket:details,action:'details',message:'Link expired'},\n  {action:'start',message:'Refund please'},\n  {action:'start',message:'Service outage for everyone'},\n  {ticket:review,action:'reply',message:'Please check your email filters.'},\n  {ticket:waiting,action:'confirm'}\n].map(event=>({json:{body:event}}))"
       }
     },
     {
-      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a3",
       "name": "Support event",
+      "id": "da9cbb41-efaf-4899-bda1-000000000003",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
       "position": [
-        240,
-        220
+        220,
+        140
       ],
       "parameters": {
         "httpMethod": "POST",
-        "path": "relaydesk-event",
+        "path": "relaydesk-v2",
         "responseMode": "lastNode",
         "responseData": "firstEntryJson",
         "options": {}
       },
-      "webhookId": "1ac8531c-43db-4cad-bf1d-591f75ff96c1"
+      "webhookId": "c91c8051-7a38-42d3-a4ef-9bd1a182793b"
     },
     {
-      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a4",
-      "name": "Apply support rules",
+      "name": "Validate and classify",
+      "id": "da9cbb41-efaf-4899-bda1-000000000004",
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
       "position": [
-        510,
-        80
+        460,
+        0
       ],
       "parameters": {
-        "jsCode": "function step({ ticket, action, message = '', classification }) {\n  if (typeof message !== 'string' || message.length > 800) throw Error('Use up to 800 characters.')\n  const text = message.trim()\n  const t = ticket ? JSON.parse(JSON.stringify(ticket)) : {status:'new', category:'unknown', attempts:[], history:[], priority:'normal'}\n  const record = (status, reply, reason = '') => {\n    t.status = status\n    t.reason = reason\n    t.history.push({action, text, reply, at:new Date().toISOString()})\n    return t\n  }\n  const review = reason => record('review', 'This ticket needs a person. The local review queue keeps your messages and attempted fixes together.', reason)\n  if (t.status === 'resolved') throw Error('Ticket closed. Start a new ticket.')\n  if (action === 'reply' && t.status === 'review' && text) return record('waiting', text)\n  if (action === 'confirm' && t.status === 'waiting') return record('resolved','Thanks for confirming. Your ticket is now closed.')\n  if (!['start','failed','details','human'].includes(action)) throw Error('Action unavailable.')\n  if (action === 'start' && (ticket || !text)) throw Error('Enter an issue in a new ticket.')\n  if (action !== 'start' && action !== 'human' && !ticket) throw Error('Start a ticket first.')\n  if (t.status === 'review') throw Error('Awaiting a reviewer.')\n  if (/outage|everyone|whole team|service down|site is down|hacked|compromised/i.test(text) || classification === 'urgent') {\n    t.priority = 'urgent'\n    t.category = 'incident'\n    return review('Possible incident')\n  }\n  if (/refund|billing|charged|payment|invoice/i.test(text) || classification === 'billing') {\n    t.category = 'billing'\n    return review('Billing decision required')\n  }\n  if (action === 'human' || /\\b(human|agent|representative|person)\\b/i.test(text)) return review('Requested by customer')\n  if (action === 'failed' && t.status === 'waiting') {\n    if (t.history.at(-1).action === 'reply' || t.attempts.length >= 2) return review('Still unresolved')\n    return record('details','What happened? Tell us if the email never arrived or the link expired. Include the exact error, device and browser if relevant. You can mention a redacted screenshot by reference. Never paste passwords, codes or reset links.')\n  }\n  if (action === 'details' && t.status === 'details' && text) {\n    if (/expir|invalid link|too old/i.test(text)) {\n      t.attempts.push('fresh-link')\n      return record('waiting','Request a fresh reset email and open the newest link within three hours. Ignore older messages. Did this work?')\n    }\n    if (/spam|no email|inbox|never (came|arrived|received)|missing|didn.t (get|receive)/i.test(text)) {\n      t.attempts.push('delivery')\n      return record('waiting','Check spam and filtered mail. Verify you used the primary or backup email on your GitHub account. If you used another address, try the correct one. Did this work?')\n    }\n    return review('No matching second fix')\n  }\n  if (action !== 'start') throw Error('Provide the requested details or choose a person.')\n  t.source = classification ? 'Gemini + rules' : 'rules'\n  if (classification === 'fallback' || classification === 'review') return review('Uncertain classification')\n  if (/already tried|already reset|tried resetting|still locked|2fa|two.factor/i.test(text)) return review('Prior attempt or additional authentication issue')\n  if (/password|forgot my login/i.test(text) || classification === 'password') {\n    t.category = 'password'\n    t.attempts.push('reset')\n    return record('waiting','1. Open the GitHub password reset page.\\n2. Enter your primary or backup email and request the reset email.\\n3. Open the email within three hours and follow the link to choose a new password.\\n4. Try signing in. Did it work?')\n  }\n  return review('Outside the supported guide')\n}\n\nreturn $input.all().map(({json}) => {\n  try {\n    if (json.body) return {json:step(json.body)}\n    let ticket\n    for (const event of json.events) ticket = step({...event,ticket})\n    return {json:ticket}\n  } catch (error) { return {json:{error:error.message}} }\n})"
+        "jsCode": "function triage({ticket, action, message='', classification}) {\n  if (typeof message !== 'string' || message.length > 800) throw Error('Use up to 800 characters.')\n  const text = message.trim()\n  const t = ticket ? JSON.parse(JSON.stringify(ticket)) : {\n    status:'new', category:'unknown', attempts:[], history:[], priority:'normal',\n    source:classification === 'fallback' ? 'AI fallback' : classification ? 'Gemini + rules' : 'rules'\n  }\n  if (!Array.isArray(t.history) || !Array.isArray(t.attempts) ||\n      (ticket && (!t.history.length || !['waiting','review','details','resolved'].includes(t.status)))) throw Error('Invalid ticket history.')\n  const route = (branch,reason='',fix='') => ({branch,ticket:t,action,text,reason,fix})\n  const review = reason => route('review',reason)\n  if (t.status==='resolved') throw Error('Ticket closed. Start a new ticket.')\n  if (action==='reply' && t.status==='review' && text) return route('reply')\n  if (action==='confirm' && t.status==='waiting') return route('confirm')\n  if (!['start','failed','details','human'].includes(action)) throw Error('Action unavailable.')\n  if (action==='start' && (ticket || !text)) throw Error('Enter an issue in a new ticket.')\n  if (action==='failed' && t.status!=='waiting') throw Error('No answer awaiting feedback.')\n  if (action==='details' && (t.status!=='details'||!text)) throw Error('Provide the requested details.')\n  if (t.status==='review') throw Error('Awaiting a reviewer.')\n  if (/outage|everyone|whole team|service down|site is down|hacked|compromised/i.test(text) || classification==='urgent') {\n    t.priority='urgent'\n    t.category='incident'\n    return review('Possible incident')\n  }\n  if (/refund|billing|charged|payment|invoice/i.test(text) || classification==='billing') {\n    t.category='billing'\n    return review('Billing decision required')\n  }\n  if (action==='human' || /\\b(human|agent|representative|person)\\b/i.test(text)) return review('Requested by customer')\n  if (action==='failed') {\n    if (t.history.at(-1).action==='reply'||t.attempts.length>=2) return review('Still unresolved')\n    return route('ask')\n  }\n  if (action==='details') {\n    if (t.attempts.length!==1 || t.attempts[0]!=='reset') return review('Previous fixes exhausted')\n    if (/expir|invalid link|too old/i.test(text)) return route('retry','','fresh-link')\n    if (/spam|no email|inbox|never (came|arrived|received)|missing|didn.t (get|receive)/i.test(text)) return route('retry','','delivery')\n    return review('No matching second fix')\n  }\n  if (classification==='fallback'||classification==='review') return review('Uncertain classification')\n  if (/already tried|already reset|tried resetting|still locked|2fa|two.factor/i.test(text)) return review('Prior attempt or additional authentication issue')\n  if (/password|forgot my login/i.test(text)||classification==='password') {\n    t.category='password'\n    return route('reset','','reset')\n  }\n  return review('Outside the supported guide')\n}\nreturn $input.all().map(({json})=>{\n  try { return {json:triage(json.body)} }\n  catch(e) { return {json:{branch:'invalid',error:e.message}} }\n})"
       }
     },
     {
-      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a5",
-      "name": "Return ticket and history",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
+      "name": "Route ticket",
+      "id": "da9cbb41-efaf-4899-bda1-000000000005",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
       "position": [
-        780,
-        80
-      ],
-      "parameters": {}
-    },
-    {
-      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a6",
-      "name": "How to test",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        -20,
-        -190
+        700,
+        -75
       ],
       "parameters": {
-        "height": 145,
-        "width": 780,
-        "color": 5,
-        "content": "## RelayDesk · AI Support Automation\nExecute workflow → inspect the final node for 4 tickets. Expect resolved, review, review, urgent review.\nFor interactive testing, connect the local app to the POST webhook. See README."
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "da9cbb41-efaf-4899-bda1-000000000050",
+                    "leftValue": "={{ $json.branch }}",
+                    "rightValue": "reset",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reset"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "da9cbb41-efaf-4899-bda1-000000000051",
+                    "leftValue": "={{ $json.branch }}",
+                    "rightValue": "ask",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ask"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "da9cbb41-efaf-4899-bda1-000000000052",
+                    "leftValue": "={{ $json.branch }}",
+                    "rightValue": "retry",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "retry"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "da9cbb41-efaf-4899-bda1-000000000053",
+                    "leftValue": "={{ $json.branch }}",
+                    "rightValue": "review",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "review"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "da9cbb41-efaf-4899-bda1-000000000054",
+                    "leftValue": "={{ $json.branch }}",
+                    "rightValue": "reply",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "reply"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "da9cbb41-efaf-4899-bda1-000000000055",
+                    "leftValue": "={{ $json.branch }}",
+                    "rightValue": "confirm",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "confirm"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra"
+        }
+      }
+    },
+    {
+      "name": "Send reset steps",
+      "id": "da9cbb41-efaf-4899-bda1-000000000006",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1010,
+        -440
+      ],
+      "parameters": {
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000100",
+              "name": "status",
+              "type": "string",
+              "value": "waiting"
+            },
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000200",
+              "name": "reply",
+              "type": "string",
+              "value": "1. Open the GitHub password reset page.\n2. Enter your primary or backup email and request the reset email.\n3. Open the email within three hours and follow the link to choose a new password.\n4. Try signing in. Did it work?"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Ask for error details",
+      "id": "da9cbb41-efaf-4899-bda1-000000000007",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1010,
+        -264
+      ],
+      "parameters": {
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000101",
+              "name": "status",
+              "type": "string",
+              "value": "details"
+            },
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000201",
+              "name": "reply",
+              "type": "string",
+              "value": "What happened? Was the email missing or did the link expire? Include the error, device and browser if relevant. Never paste passwords, codes or reset links."
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Choose a second fix",
+      "id": "da9cbb41-efaf-4899-bda1-000000000008",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1010,
+        -88
+      ],
+      "parameters": {
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000102",
+              "name": "status",
+              "type": "string",
+              "value": "waiting"
+            },
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000202",
+              "name": "reply",
+              "type": "string",
+              "value": "={{ $json.fix === \"fresh-link\" ? \"Request a fresh reset email and open the newest link within three hours. Ignore older messages. Did this work?\" : \"Check spam and filtered mail. Verify you used the primary or backup email on your GitHub account. If you used another address, try the correct one. Did this work?\" }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Queue for human review",
+      "id": "da9cbb41-efaf-4899-bda1-000000000009",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1010,
+        88
+      ],
+      "parameters": {
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000103",
+              "name": "status",
+              "type": "string",
+              "value": "review"
+            },
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000203",
+              "name": "reply",
+              "type": "string",
+              "value": "This ticket needs a person. The local review queue keeps your messages and attempted fixes together."
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Deliver reviewer reply",
+      "id": "da9cbb41-efaf-4899-bda1-000000000010",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1010,
+        264
+      ],
+      "parameters": {
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000104",
+              "name": "status",
+              "type": "string",
+              "value": "waiting"
+            },
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000204",
+              "name": "reply",
+              "type": "string",
+              "value": "={{ $json.text }}"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Close confirmed ticket",
+      "id": "da9cbb41-efaf-4899-bda1-000000000011",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1010,
+        440
+      ],
+      "parameters": {
+        "includeOtherFields": true,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000105",
+              "name": "status",
+              "type": "string",
+              "value": "resolved"
+            },
+            {
+              "id": "da9cbb41-efaf-4899-bda1-000000000205",
+              "name": "reply",
+              "type": "string",
+              "value": "Thanks for confirming. Your ticket is now closed."
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "name": "Append history and return",
+      "id": "da9cbb41-efaf-4899-bda1-000000000012",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1370,
+        0
+      ],
+      "parameters": {
+        "jsCode": "function finish({ticket,action,text,fix,reason,status,reply,error}) {\n  if (error) return {error}\n  if (!status || !reply || (status==='resolved' && action!=='confirm')) throw Error('Invalid transition.')\n  if (fix) ticket.attempts.push(fix)\n  ticket.status=status\n  ticket.reason=reason\n  ticket.history.push({action,text,reply,at:new Date().toISOString()})\n  return ticket\n}\nreturn $input.all().map(({json})=>({json:finish(json)}))"
       }
     }
   ],
   "connections": {
-    "Run examples": {
+    "Run demo": {
       "main": [
         [
           {
-            "node": "Four sample conversations",
+            "node": "Eight sample events",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Four sample conversations": {
+    "Eight sample events": {
       "main": [
         [
           {
-            "node": "Apply support rules",
+            "node": "Validate and classify",
             "type": "main",
             "index": 0
           }
@@ -111,18 +440,137 @@
       "main": [
         [
           {
-            "node": "Apply support rules",
+            "node": "Validate and classify",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Apply support rules": {
+    "Validate and classify": {
       "main": [
         [
           {
-            "node": "Return ticket and history",
+            "node": "Route ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route ticket": {
+      "main": [
+        [
+          {
+            "node": "Send reset steps",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask for error details",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Choose a second fix",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Queue for human review",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Deliver reviewer reply",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Close confirmed ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Append history and return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send reset steps": {
+      "main": [
+        [
+          {
+            "node": "Append history and return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask for error details": {
+      "main": [
+        [
+          {
+            "node": "Append history and return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Choose a second fix": {
+      "main": [
+        [
+          {
+            "node": "Append history and return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Queue for human review": {
+      "main": [
+        [
+          {
+            "node": "Append history and return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deliver reviewer reply": {
+      "main": [
+        [
+          {
+            "node": "Append history and return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Close confirmed ticket": {
+      "main": [
+        [
+          {
+            "node": "Append history and return",
             "type": "main",
             "index": 0
           }

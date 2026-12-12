@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {step} from './engine.mjs'
+import {step,triage,finish,routes} from './engine.mjs'
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
@@ -55,14 +55,36 @@ test('reject invalid actions and blank messages',()=>{
  assert.throws(()=>next(first,'reply','test'))
  assert.throws(()=>next(next(first,'confirm'),'failed'))
 })
-test('export matches source and runs four fixtures',()=>{
+test('export uses native Switch and six distinct Edit Fields branches',()=>{
+ const {nodes,connections}=JSON.parse(readFileSync('RelayDesk.json'))
+ assert.equal(nodes.length,12)
+ assert.ok(nodes[3].parameters.jsCode.startsWith(triage.toString()))
+ assert.ok(nodes[11].parameters.jsCode.startsWith(finish.toString()))
+ assert.equal(nodes[4].type,'n8n-nodes-base.switch')
+ const keys=Object.keys(routes)
+ assert.deepEqual(nodes[4].parameters.rules.values.map(r=>r.outputKey),keys)
+ for(const [i,key] of keys.entries()){
+   const target=connections[nodes[4].name].main[i][0].node
+   assert.equal(target,routes[key][0])
+   assert.equal(nodes[i+5].type,'n8n-nodes-base.set')
+   assert.equal(connections[target].main[0][0].node,nodes[11].name)
+ }
+})
+test('all eight demo events reach their intended branch',()=>{
  const {nodes}=JSON.parse(readFileSync('RelayDesk.json'))
- const js=nodes[3].parameters.jsCode
- assert.ok(js.startsWith(step.toString()))
  const input=Function(nodes[1].parameters.jsCode)()
- const items=Function('$input',js)({all:()=>input})
- assert.deepEqual(items.map(x=>x.json.status),['resolved','review','review','review'])
- assert.equal(items[3].json.priority,'urgent')
+ const items=Function('$input',nodes[3].parameters.jsCode)({all:()=>input})
+ assert.deepEqual(items.map(x=>x.json.branch),['reset','ask','retry','retry','review','review','reply','confirm'])
+ assert.equal(items[5].json.ticket.priority,'urgent')
+})
+test('invalid input returns a standalone error without ticket data',()=>{
+ const {nodes}=JSON.parse(readFileSync('RelayDesk.json'))
+ const run=(index,data)=>Function('$input',nodes[index].parameters.jsCode)({all:()=>data})
+ const [result]=run(11,run(3,[{json:{body:{action:'start',message:' '}}}]))
+ assert.deepEqual(Object.keys(result.json),['error'])
+})
+test('a non-confirmation cannot close a ticket',()=>{
+ assert.throws(()=>finish({action:'reply',status:'resolved',ticket:{history:[]},reply:'done'}))
 })
 test('HTTP retry, stale write and disk persistence',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'relay-'))

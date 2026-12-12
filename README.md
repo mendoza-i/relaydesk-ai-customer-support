@@ -1,27 +1,50 @@
-# RelayDesk — AI Support Automation
+# RelayDesk v2 · Customer support automation
 
-**An n8n and JavaScript portfolio project for AI automation engineering.** RelayDesk helps a customer troubleshoot a forgotten GitHub password, asks what happened when a fix fails, and hands the conversation to a reviewer when automation runs out of useful steps. Only a customer confirmation closes a ticket.
+**12 n8n nodes · 6 routing branches · Node.js · Optional Gemini classification**
 
-The default demo runs locally with rules. Gemini can optionally classify new issues. No API key or paid service is required for the demo.
+A support bot can send a successful reply while the customer is still locked out. RelayDesk keeps the ticket open, tries a different fix if the first one fails, and gives a reviewer the full conversation. Only the customer’s confirmation closes the ticket.
 
-## Try it in two minutes
+The demo focuses on forgotten GitHub passwords. Refunds, incidents and unclear requests go to a reviewer. The default setup needs no API key or npm dependencies.
 
-### Option A · Import into n8n
+[Import workflow](RelayDesk.json) · [GitHub setup and topics](GITHUB.md) · [Test suite](test.mjs)
 
-1. Create a blank workflow. Open the three-dot menu and select **Import from File**.
-2. Choose [RelayDesk.json](RelayDesk.json). Click **Execute workflow**.
-3. Open **Return ticket and history** and inspect the four output items. Expand each history array to see what happened.
+## See the routing in n8n
 
-| Example | Expected outcome | What to inspect |
+1. Create a blank workflow. In the three-dot menu choose **Import from File** and select **RelayDesk.json**.
+2. Click **Execute workflow**. The manual trigger sends eight independent events representing different ticket stages. No server, credentials or webhook publication is needed.
+3. Open **Route ticket** and inspect its six labeled outputs. Each branch has an editable response and status. The extra fallback passes invalid input to the final node as an error.
+4. Open **Append history and return**. Use the run selector to inspect the six executions. Two branches each receive two items.
+
+| Switch output | Sample events | Result |
 | --- | --- | --- |
-| Forgotten password, then confirmed | resolved | Two events, ending in confirm |
-| Missing email, then a second failure | review | The reset and delivery fixes each appear once |
-| Refund | review | Billing decision required |
-| Service outage | review | Urgent priority |
+| reset | Forgotten password | waiting · reset steps |
+| ask | First failed fix | details · ask for the exact problem |
+| retry | Missing email and expired link | waiting · two different replies |
+| review | Refund and outage | review · normal and urgent |
+| reply | Reviewer sends advice | waiting · customer decides |
+| confirm | Customer confirms success | resolved |
 
-The manual trigger replays fixed examples in memory. Change the messages in **Four sample conversations** to experiment. The interactive app below adds disk storage and the reviewer interface.
+## Workflow map
 
-### Option B · Play both roles locally
+```mermaid
+flowchart LR
+    A[Run demo] --> B[Eight sample events]
+    B --> D[Validate and classify]
+    C[Support event] --> D
+    D --> E{Route ticket}
+    E --> F[Send reset steps]
+    E --> G[Ask for error details]
+    E --> H[Choose a second fix]
+    E --> I[Queue for human review]
+    E --> J[Deliver reviewer reply]
+    E --> K[Close confirmed ticket]
+    F & G & H & I & J & K --> L[Append history and return]
+    E -->|Invalid| L
+```
+
+The published webhook processes one event per request. The Switch chooses a native Edit Fields node that sets the reply and next status. The final Code node appends a timestamped event and returns the updated ticket. Errors bypass history updates. **Queue for human review** sets a status that the companion app uses to populate its queue. It sends no external notification.
+
+## Play both roles locally
 
 Install [Node.js](https://nodejs.org/) 22 or 24. Extract the ZIP, open the folder containing this README in Git Bash, then run the following command.
 
@@ -39,37 +62,29 @@ Open [the local workspace](http://127.0.0.1:3030). No npm install is needed. Use
 
 Try “The link expired” for a different second fix, or **Request a person** to skip troubleshooting. Try **Billing** and **Outage** to see priority handling. Stop with Ctrl+C. To reset the demo, stop the app and move tickets.json out of the project folder.
 
-### Option C · Run the app through n8n
+## Connect the app to n8n
 
 Import the workflow on a **private local** n8n instance. Publish it locally and copy the **Production URL** from **Support event**. Stop the local app, then restart it in Git Bash with your URL.
 
 ```bash
-N8N_URL=http://127.0.0.1:5678/webhook/relaydesk-event node server.mjs
+N8N_URL=http://127.0.0.1:5678/webhook/relaydesk-v2 node server.mjs
 ```
 
-The header should show **n8n**. Repeat Option B and check n8n executions. Each action makes one POST. The app validates the action locally, passes the ticket and event to n8n, checks the returned status, history length and reply against the local rules, then saves the result. If the webhook fails, the change is discarded. Check the URL, publication status and workflow version. The test URL only works while n8n is listening for a test event.
+The header should show **n8n**. Repeat the walkthrough above and check n8n executions. Each action makes one POST. The app loads the saved history, passes the event to n8n, checks the returned structure and confirmation rule, then saves the result. When N8N_URL is unset, the app instead uses the local JavaScript version of the workflow. If the webhook fails, the change is discarded. Check the URL, publication status and workflow version. The test URL only works while n8n is listening for a test event.
 
 The bundled webhook has no authentication. Keep it private. Do not expose it on a public host. The webhook alone is stateless and trusts the supplied history. The local app owns the stored copy.
 
-## How it works
+### Verify the live webhook
 
-```mermaid
-flowchart TD
-  A[Customer issue] --> B{Issue type}
-  B -->|Routine reset| C[Send verified steps]
-  B -->|Billing, incident or unclear| H[Human review]
-  C --> D{Customer confirms?}
-  D -->|Yes| E[Resolved]
-  D -->|First failure| F[Request error details]
-  F -->|Missing email or expired link| G[Try a different fix]
-  G --> D
-  F -->|Unknown problem| H
-  D -->|Still stuck or requests help| H
-  H --> I[Reviewer replies]
-  I --> D
+In a second Git Bash window in the same folder, run the following check against the published local workflow. It compares eight synthetic responses against the offline engine and checks one invalid request. It skips the app’s ticket store.
+
+```bash
+N8N_URL=http://127.0.0.1:5678/webhook/relaydesk-v2 node smoke.mjs
 ```
 
-**n8n nodes** — Run examples starts the manual demo. Four sample conversations supplies the events. Support event accepts live POST requests from the app. Both routes reach Apply support rules, which processes each event. Return ticket and history exposes the result. A sticky note explains the quick test.
+**Upgrading from v1** — The new webhook path is relaydesk-v2. Import it into a separate workflow and restart the app with the new URL. Keep the original workflow available until the smoke tests pass.
+
+## Storage and support scope
 
 **State** — The app stores IDs, priorities, categories, attempted fixes, reasons, timestamps, messages, replies and request IDs in tickets.json. A repeated request ID returns the ticket’s current state. Two separately submitted messages with different IDs can create separate tickets. Stale updates are rejected using the history length. A single running server handles one write at a time.
 
@@ -89,7 +104,7 @@ node server.mjs
 unset GEMINI_API_KEY GEMINI_MODEL
 ```
 
-When both variables are set, the server sends eligible initial messages to Google. Usage charges may apply. The local rules intercept explicit handoffs, obvious incidents, billing and some prior attempts first. Gemini can return password, billing, urgent or review. Unrecognized output or an API failure gets one retry, then human review. The model cannot write instructions, choose links, contact staff or close a ticket. Inspect the ticket source and reason to check which route ran. A live Gemini call was not verified.
+Gemini runs in the companion server. The standalone n8n import uses rules. When both variables are set, the server sends eligible initial messages to Google. Usage charges may apply. The local rules intercept explicit handoffs, obvious incidents, billing and some prior attempts first. Gemini can return password, billing, urgent or review. Unrecognized output or an API failure gets one retry, then human review. The model cannot write instructions, choose links, contact staff or close a ticket. Inspect the ticket source and reason to check which route ran. A live Gemini call was not verified.
 
 ## Code map and development
 
@@ -101,6 +116,8 @@ When both variables are set, the server sends eligible initial messages to Googl
 | server.mjs | Local HTTP endpoints, validation, storage and optional webhook |
 | classify.mjs | Optional Gemini request, allowlist, timeout and retry |
 | index.html | Customer and reviewer interface |
+| smoke.mjs | Nine checks against a running n8n webhook |
+| GITHUB.md | Repository description, topics, release notes and Git Bash instructions |
 | test.mjs | Regression tests using Node’s built-in test runner |
 | .github/workflows/test.yml | Runs tests and checks generated JSON on pushes and pull requests |
 | .gitignore | Excludes local tickets, environment files and logs |
@@ -121,8 +138,8 @@ git diff -- RelayDesk.json
 
 ## Verification and limits
 
-- **Passed locally** — 14 automated tests on Node 24. These cover workflow fixtures, both second fixes, escalation, confirmation, invalid input, duplicate request IDs, stale updates, disk writes and mocked AI responses.
-- **Passed in n8n 2.50.9** — JSON import, manual execution of four cases and a local webhook run from the browser through handoff, reviewer reply and customer confirmation.
+- **Passed locally** — 17 automated tests on Node 24. These cover workflow fixtures, both second fixes, escalation, confirmation, invalid input, duplicate request IDs, stale updates, disk writes and mocked AI responses.
+- **Passed in n8n 2.50.9** — JSON import, manual execution of eight events, nine webhook checks and a local webhook run from the browser through handoff, reviewer reply and customer confirmation.
 - **Unverified** — Live Gemini responses, real-world classification accuracy and hosted GitHub Actions. Keyword rules can misread unusual phrasing.
 - **Outside this MVP** — Real staff notifications, separate authenticated roles, actual screenshot uploads or image analysis, a production database, analytics and public deployment. Screenshot references are plain text only. Both roles share one interface and all demo tickets.
 - **Privacy** — Ticket data is stored as plain text. n8n may also retain execution inputs and outputs. Keep all testing synthetic and never commit private data, credentials or unsanitized exports.

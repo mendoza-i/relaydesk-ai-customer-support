@@ -2,7 +2,7 @@ import {classify} from './classify.mjs'
 import http from 'node:http'
 import {readFileSync,writeFileSync,renameSync,existsSync} from 'node:fs'
 import {randomUUID} from 'node:crypto'
-import {step} from './engine.mjs'
+import {step,triage} from './engine.mjs'
 const {PORT=3030, N8N_URL, GEMINI_API_KEY, GEMINI_MODEL, STORE='tickets.json'}=process.env
 const db=existsSync(STORE)?JSON.parse(readFileSync(STORE)):{tickets:[],seen:[]}
 let busy=false
@@ -26,16 +26,22 @@ http.createServer(async(req,res)=>{
     const ticket=db.tickets.find(t=>t.id===id)
     if(id && (!ticket || ticket.history.length!==version))throw Error('Refresh to get the latest ticket.')
     const event={ticket,action,message}
-    const preview=step(event)
-    if(action==='start' && !['incident','billing'].includes(preview.category) && !['Requested by customer','Prior attempt or additional authentication issue'].includes(preview.reason))event.classification=await classify(message)
-    const expected=step(event)
-    let result=expected
+    if(action==='start' && GEMINI_API_KEY && GEMINI_MODEL){
+      const plan=triage(event)
+      if(plan.branch==='reset'||plan.reason==='Outside the supported guide')event.classification=await classify(message)
+    }
+    let result
     if(N8N_URL){
       const response=await fetch(N8N_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(event),signal:AbortSignal.timeout(15000)})
       if(!response.ok)throw Error('Check the n8n webhook URL and publication status.')
       result=await response.json()
-      if(result.status!==expected.status || result.history?.length!==expected.history.length || result.history.at(-1).reply!==expected.history.at(-1).reply)throw Error('Unexpected n8n result. Reimport RelayDesk.json.')
-    }
+      if(result.error)throw Error(result.error)
+      const last=result.history?.at(-1)
+      if(!['waiting','review','details','resolved'].includes(result.status) ||
+        result.history?.length!==(ticket?.history.length||0)+1 || last?.action!==action ||
+        !last?.reply || !Array.isArray(result.attempts) || (result.status==='resolved' && action!=='confirm'))
+        throw Error('Unexpected n8n result. Reimport RelayDesk.json.')
+    }else result=step(event)
     result.id=ticket?.id||randomUUID()
     const next={tickets:[result,...db.tickets.filter(t=>t.id!==result.id)],seen:[...db.seen,{requestId,id:result.id}]}
     writeFileSync(STORE+'.tmp',JSON.stringify(next,null,2),{mode:0o600})
