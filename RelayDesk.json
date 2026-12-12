@@ -1,0 +1,138 @@
+{
+  "name": "RelayDesk | AI Support Automation",
+  "nodes": [
+    {
+      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a1",
+      "name": "Run examples",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a2",
+      "name": "Four sample conversations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ],
+      "parameters": {
+        "jsCode": "return [\n  [\n    {\n      \"action\": \"start\",\n      \"message\": \"I forgot my GitHub password\"\n    },\n    {\n      \"action\": \"confirm\"\n    }\n  ],\n  [\n    {\n      \"action\": \"start\",\n      \"message\": \"Forgot password\"\n    },\n    {\n      \"action\": \"failed\"\n    },\n    {\n      \"action\": \"details\",\n      \"message\": \"No email in my inbox on Chrome\"\n    },\n    {\n      \"action\": \"failed\"\n    }\n  ],\n  [\n    {\n      \"action\": \"start\",\n      \"message\": \"I need a refund\"\n    }\n  ],\n  [\n    {\n      \"action\": \"start\",\n      \"message\": \"Service outage for everyone\"\n    }\n  ]\n].map(events => ({json:{events}}))"
+      }
+    },
+    {
+      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a3",
+      "name": "Support event",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        240,
+        220
+      ],
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "relaydesk-event",
+        "responseMode": "lastNode",
+        "responseData": "firstEntryJson",
+        "options": {}
+      },
+      "webhookId": "1ac8531c-43db-4cad-bf1d-591f75ff96c1"
+    },
+    {
+      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a4",
+      "name": "Apply support rules",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        510,
+        80
+      ],
+      "parameters": {
+        "jsCode": "function step({ ticket, action, message = '', classification }) {\n  if (typeof message !== 'string' || message.length > 800) throw Error('Use up to 800 characters.')\n  const text = message.trim()\n  const t = ticket ? JSON.parse(JSON.stringify(ticket)) : {status:'new', category:'unknown', attempts:[], history:[], priority:'normal'}\n  const record = (status, reply, reason = '') => {\n    t.status = status\n    t.reason = reason\n    t.history.push({action, text, reply, at:new Date().toISOString()})\n    return t\n  }\n  const review = reason => record('review', 'This ticket needs a person. The local review queue keeps your messages and attempted fixes together.', reason)\n  if (t.status === 'resolved') throw Error('Ticket closed. Start a new ticket.')\n  if (action === 'reply' && t.status === 'review' && text) return record('waiting', text)\n  if (action === 'confirm' && t.status === 'waiting') return record('resolved','Thanks for confirming. Your ticket is now closed.')\n  if (!['start','failed','details','human'].includes(action)) throw Error('Action unavailable.')\n  if (action === 'start' && (ticket || !text)) throw Error('Enter an issue in a new ticket.')\n  if (action !== 'start' && action !== 'human' && !ticket) throw Error('Start a ticket first.')\n  if (t.status === 'review') throw Error('Awaiting a reviewer.')\n  if (/outage|everyone|whole team|service down|site is down|hacked|compromised/i.test(text) || classification === 'urgent') {\n    t.priority = 'urgent'\n    t.category = 'incident'\n    return review('Possible incident')\n  }\n  if (/refund|billing|charged|payment|invoice/i.test(text) || classification === 'billing') {\n    t.category = 'billing'\n    return review('Billing decision required')\n  }\n  if (action === 'human' || /\\b(human|agent|representative|person)\\b/i.test(text)) return review('Requested by customer')\n  if (action === 'failed' && t.status === 'waiting') {\n    if (t.history.at(-1).action === 'reply' || t.attempts.length >= 2) return review('Still unresolved')\n    return record('details','What happened? Tell us if the email never arrived or the link expired. Include the exact error, device and browser if relevant. You can mention a redacted screenshot by reference. Never paste passwords, codes or reset links.')\n  }\n  if (action === 'details' && t.status === 'details' && text) {\n    if (/expir|invalid link|too old/i.test(text)) {\n      t.attempts.push('fresh-link')\n      return record('waiting','Request a fresh reset email and open the newest link within three hours. Ignore older messages. Did this work?')\n    }\n    if (/spam|no email|inbox|never (came|arrived|received)|missing|didn.t (get|receive)/i.test(text)) {\n      t.attempts.push('delivery')\n      return record('waiting','Check spam and filtered mail. Verify you used the primary or backup email on your GitHub account. If you used another address, try the correct one. Did this work?')\n    }\n    return review('No matching second fix')\n  }\n  if (action !== 'start') throw Error('Provide the requested details or choose a person.')\n  t.source = classification ? 'Gemini + rules' : 'rules'\n  if (classification === 'fallback' || classification === 'review') return review('Uncertain classification')\n  if (/already tried|already reset|tried resetting|still locked|2fa|two.factor/i.test(text)) return review('Prior attempt or additional authentication issue')\n  if (/password|forgot my login/i.test(text) || classification === 'password') {\n    t.category = 'password'\n    t.attempts.push('reset')\n    return record('waiting','1. Open the GitHub password reset page.\\n2. Enter your primary or backup email and request the reset email.\\n3. Open the email within three hours and follow the link to choose a new password.\\n4. Try signing in. Did it work?')\n  }\n  return review('Outside the supported guide')\n}\n\nreturn $input.all().map(({json}) => {\n  try {\n    if (json.body) return {json:step(json.body)}\n    let ticket\n    for (const event of json.events) ticket = step({...event,ticket})\n    return {json:ticket}\n  } catch (error) { return {json:{error:error.message}} }\n})"
+      }
+    },
+    {
+      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a5",
+      "name": "Return ticket and history",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        780,
+        80
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "da9cbb41-efaf-4899-bda1-2132c6ac32a6",
+      "name": "How to test",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -20,
+        -190
+      ],
+      "parameters": {
+        "height": 145,
+        "width": 780,
+        "color": 5,
+        "content": "## RelayDesk · AI Support Automation\nExecute workflow → inspect the final node for 4 tickets. Expect resolved, review, review, urgent review.\nFor interactive testing, connect the local app to the POST webhook. See README."
+      }
+    }
+  ],
+  "connections": {
+    "Run examples": {
+      "main": [
+        [
+          {
+            "node": "Four sample conversations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Four sample conversations": {
+      "main": [
+        [
+          {
+            "node": "Apply support rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Support event": {
+      "main": [
+        [
+          {
+            "node": "Apply support rules",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply support rules": {
+      "main": [
+        [
+          {
+            "node": "Return ticket and history",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "pinData": {}
+}

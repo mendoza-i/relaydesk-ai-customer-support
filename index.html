@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>RelayDesk · Support automation</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#192e35;background:#f3f5f3;font:15px/1.55 system-ui,sans-serif}header{background:#102d34;color:white}nav,main{width:min(1100px,93%);margin:auto}nav,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}nav{padding:19px 0}strong{font-size:22px;letter-spacing:-.7px}strong i{font-style:normal;color:#7ce1c5}#mode{font:13px monospace;color:#a0edd5}main{padding:32px 0}h1,h2,p{margin:0}h1{font-size:30px;letter-spacing:-1px}h2{font-size:19px;letter-spacing:-.4px}small,label,.meta{font-size:13px;color:#546b70}.layout{margin:22px 0;display:grid;grid-template-columns:32% 1fr;gap:20px;align-items:start}aside,article{border:1px solid #d7e1de;background:white;border-radius:16px;padding:23px}button,textarea{font:inherit;color:inherit;border-radius:9px;border:1px solid #cddad8;background:white;padding:10px 14px}button{cursor:pointer;font-size:14px;font-weight:600}button:hover,button.selected{background:#e5f6ef;border-color:#298875}.primary{color:white;background:#096754;border-color:#096754}.primary:hover{background:#074f44}.chip{background:#e2f3ec;color:#086250;font-size:12px;font-weight:700;padding:4px 10px;border-radius:30px}.warn{color:#894901;background:#ffefce}textarea{width:100%;margin:6px 0;resize:vertical;min-height:88px}#actions,#examples{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}#list button{display:block;text-align:left;width:100%;margin-top:10px;overflow-wrap:anywhere}#list{max-height:535px;overflow:auto}#list small{display:block;margin-top:5px}#chat{max-height:430px;overflow:auto;margin:18px 0;scrollbar-width:thin}.msg{padding:14px 17px;border-radius:12px;background:#f1f5f5;white-space:pre-wrap;overflow-wrap:anywhere;max-width:92%;margin:12px 0}.mine{background:#e5f6ef;margin-left:auto}.msg b{display:block;font-size:12px;color:#466260;margin-bottom:4px}.msg a{display:block;color:#065d56;margin-top:8px}#error{color:#a33;margin-top:8px}.intro{margin-top:6px;color:#50696c}#context{padding:10px 0;color:#58696b;font-size:13px}#examples button{font-weight:500;font-size:13px}#examples{margin-bottom:20px}#list:empty:after{content:'No tickets yet. Try a sample issue.';display:block;margin-top:15px;color:#627679}hr{border:0;border-top:1px solid #e0e7e6;margin:18px 0}button:disabled{opacity:.65;cursor:wait}@media(max-width:740px){.layout{display:flex;flex-direction:column-reverse}aside,article{width:100%;padding:16px}h1{font-size:24px}main{padding:20px 0}}
+</style></head>
+<body><header><nav><strong><i>R /</i> RelayDesk</strong><span id="mode">Connecting…</span></nav></header>
+<main><div class="row"><h1>Support workspace</h1><button class="primary" id="new">+ New ticket</button></div>
+<p class="intro">Test a GitHub sign-in issue, then follow it through to resolution.</p>
+<div class="layout"><aside><div class="row"><h2>Tickets</h2><span id="count" class="chip"></span></div><hr><div class="row"><button id="all">All</button><button id="queue">Review queue</button></div><div id="list"></div></aside>
+<article><div class="row"><h2 id="title"></h2><span class="chip" id="status"></span></div><div id="context"></div>
+<div id="chat" aria-live="polite"></div><div id="examples"></div>
+<div id="field"><label for="message" id="label"></label><textarea id="message" maxlength="800"></textarea></div>
+<div id="actions"></div><p role="alert" id="error"></p><hr><small>Local demo · Use fictional details only. Never enter passwords, reset links, personal data or codes. You play both roles.</small></article></div></main>
+<script>
+const el=id=>document.getElementById(id)
+let tickets=[],current,queue=false,pending=false
+function btn(parent,name,fn,cls=''){
+ const b=document.createElement('button');b.textContent=name;b.onclick=fn;b.className=cls;el(parent).append(b);return b
+}
+function select(id){current=id;el('message').value='';el('error').textContent='';render()}
+function bubble(author,content,mine=false,link=false){
+ const d=document.createElement('div');d.className=mine?'msg mine':'msg'
+ const b=document.createElement('b');b.textContent=author;d.append(b,document.createTextNode(content))
+ if(link){const a=document.createElement('a');a.href='https://github.com/password_reset';a.target='_blank';a.rel='noreferrer';a.textContent='Open GitHub password reset';d.append(a)}
+ el('chat').append(d)
+}
+function render(){
+ const t=tickets.find(v=>v.id===current),s=t?.status||'new'
+ const names={new:'New',review:'Human review',waiting:'Awaiting confirmation',details:'Needs details',resolved:'Resolved'}
+ for(const key of ['chat','list','actions','examples'])el(key).replaceChildren()
+ el('count').textContent=tickets.filter(v=>v.status==='review').length+' to review'
+ el('queue').className=queue?'selected':''; el('all').className=queue?'':'selected'
+ for(const v of tickets.filter(v=>!queue||v.status==='review').sort((a,b)=>Number(b.priority==='urgent')-Number(a.priority==='urgent'))){
+  const b=btn('list',(v.history[0].text||'Human assistance').slice(0,45),()=>select(v.id),v.id===current?'selected':'')
+  const m=document.createElement('small');m.textContent=(v.priority==='urgent'?'URGENT · ':'')+names[v.status]+' · #'+v.id.slice(0,6);b.append(m)
+ }
+ el('title').textContent=t?'Ticket #'+t.id.slice(0,6):'How can we help?'
+ el('status').textContent=names[s];el('status').className='chip'+(s==='review'?' warn':'')
+ el('context').textContent=t?[t.category,t.priority,t.reason,t.attempts.length+(t.attempts.length===1?' guided fix':' guided fixes'),t.source].filter(Boolean).join(' · '):'Pick a sample or write your own issue.'
+ for(const h of t?.history||[]){
+   if(h.action!=='reply')bubble('Customer',h.text||({failed:'Still stuck',human:'Request a person',confirm:'It worked'}[h.action]),true)
+   bubble(h.action==='reply'?'Reviewer':'RelayDesk',h.reply,false,h.action==='start'&&h.reply.startsWith('1.'))
+ }
+ el('chat').scrollTop=el('chat').scrollHeight
+ el('field').hidden=!['new','review','details'].includes(s)
+ el('label').textContent={new:'Customer message',review:'Reviewer reply · visible to the customer',details:'What happened?'}[s]||''
+ const action=(name,kind,cls='')=>btn('actions',name,()=>send(kind),cls)
+ if(s==='new'){
+  for(const [name,msg] of [['Forgot password','I forgot my GitHub password'],['Billing','I need a refund'],['Outage','The service is down for everyone']])btn('examples',name,()=>{el('message').value=msg})
+  action('Submit ticket','start','primary')
+ }
+ if(s==='waiting'){action('It worked','confirm','primary');action('Still stuck','failed')}
+ if(s==='details')action('Send details','details','primary')
+ if(s==='review')action('Send reviewer reply','reply','primary')
+ if(!['resolved','review'].includes(s))action('Request a person','human')
+}
+async function load(){
+ const data=await (await fetch('/tickets')).json()
+ tickets=data.tickets;el('mode').textContent='● '+data.mode;render()
+}
+async function send(action){
+ if(pending)return
+ pending=true
+ const t=tickets.find(v=>v.id===current)
+ const message=el('field').hidden?'':el('message').value
+ const payload={action,id:current,message,version:t?.history.length,requestId:crypto.randomUUID()}
+ document.querySelectorAll('button,textarea').forEach(b=>b.disabled=true)
+ try{
+  const r=await fetch('/tickets',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)})
+  const result=await r.json()
+  if(!r.ok)throw Error(result.error)
+  current=result.id;el('message').value='';el('error').textContent='';await load()
+ }catch(e){el('error').textContent=e.message}
+ finally{pending=false;document.querySelectorAll('button,textarea').forEach(b=>b.disabled=false)}
+}
+el('new').onclick=()=>{queue=false;select()}
+el('all').onclick=()=>{queue=false;render()}
+el('queue').onclick=()=>{queue=true;render()}
+load().catch(e=>el('error').textContent=e.message)
+</script></body></html>
